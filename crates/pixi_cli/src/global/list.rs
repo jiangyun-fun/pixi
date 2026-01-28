@@ -6,6 +6,7 @@ use pixi_core::environment::list::PackageToOutput;
 use pixi_global::list::{
     collect_environments_data, get_package_records_for_environment, list_all_global_environments,
     list_specific_global_environment, print_json_environments, print_json_environment_details,
+    print_toml_environments, print_toml_environment_details,
 };
 use pixi_global::{EnvironmentName, Project};
 use std::str::FromStr;
@@ -48,6 +49,10 @@ pub struct Args {
     /// Whether to output in pretty json format
     #[arg(long)]
     pub json_pretty: bool,
+
+    /// Output in TOML format to the specified file
+    #[arg(long, value_name = "PATH")]
+    pub toml: Option<std::path::PathBuf>,
 }
 
 /// Sorting strategy for the package table
@@ -66,6 +71,7 @@ pub async fn execute(args: Args) -> miette::Result<()> {
 
     // Check if JSON output is requested
     let json_output = args.json || args.json_pretty;
+    let toml_output = args.toml.is_some();
 
     if let Some(environment) = args.environment {
         let env_name = EnvironmentName::from_str(environment.as_str())?;
@@ -113,6 +119,15 @@ pub async fn execute(args: Args) -> miette::Result<()> {
             }
 
             print_json_environment_details(&env_name, packages_to_output, env, args.json_pretty)?;
+        } else if toml_output {
+            let toml_path = args.toml.expect("toml path is checked to be some");
+            let env = project
+                .environments()
+                .get(&env_name)
+                .ok_or_else(|| miette!("Environment {} not found", env_name.fancy_display()))?;
+
+            let records = get_package_records_for_environment(&project, &env_name).await?;
+            print_toml_environment_details(&project, &env_name, records, env, &toml_path)?;
         } else {
             list_specific_global_environment(
                 &project,
@@ -134,6 +149,10 @@ pub async fn execute(args: Args) -> miette::Result<()> {
             // Collect environment data for JSON output
             let environments = collect_environments_data(&project, None, None, args.regex).await?;
             print_json_environments(&project, environments, args.json_pretty)?;
+        } else if toml_output {
+            let toml_path = args.toml.expect("toml path is checked to be some");
+            let environments = collect_environments_data(&project, None, None, args.regex).await?;
+            print_toml_environments(&project, environments, &toml_path)?;
         } else {
             list_all_global_environments(&project, None, None, args.regex, true).await?;
         }

@@ -647,3 +647,190 @@ pub fn print_json_environment_details(
 
     Ok(())
 }
+
+/// Print TOML output for all global environments
+pub fn print_toml_environments(
+    _project: &Project,
+    environments: Vec<(EnvironmentName, ParsedEnvironment, Option<String>, Vec<PrefixRecord>)>,
+    toml_path: &std::path::Path,
+) -> miette::Result<()> {
+    let mut toml_output = String::from("version = 1\n\n");
+
+    // Sort environments by name for consistent output
+    let mut sorted_environments = environments;
+    sorted_environments.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+
+    for (env_name, env, _state, records) in sorted_environments {
+        toml_output.push_str(&format!("[envs.{}]\n", env_name.as_str()));
+
+        // Add channels
+        toml_output.push_str("channels = [");
+        let channels: Vec<String> = env.channels.iter().map(|c| format!("\"{}\"", c.channel)).collect();
+        toml_output.push_str(&channels.join(", "));
+        toml_output.push_str("]\n");
+
+        // Add dependencies with exact versions
+        toml_output.push_str("[envs.");
+        toml_output.push_str(env_name.as_str());
+        toml_output.push_str(".dependencies]\n");
+
+        for (name, _spec) in env.dependencies.specs.iter() {
+            let pkg_name = name.as_normalized();
+            let version = records
+                .iter()
+                .find(|rec| {
+                    rec.repodata_record.package_record.name.as_normalized() == pkg_name
+                })
+                .map(|rec| {
+                    format!(
+                        "=={}",
+                        rec.repodata_record.package_record.version.version()
+                    )
+                });
+
+            if let Some(v) = version {
+                // Check if package name needs quoting (contains dots or dashes)
+                if pkg_name.contains('.') || pkg_name.contains('-') {
+                    toml_output.push_str(&format!("\"{}\" = \"{}\"\n", pkg_name, v));
+                } else {
+                    toml_output.push_str(&format!("{} = \"{}\"\n", pkg_name, v));
+                }
+            }
+        }
+
+        // Add exposed binaries
+        if !env.exposed.is_empty() {
+            toml_output.push_str("[envs.");
+            toml_output.push_str(env_name.as_str());
+            toml_output.push_str(".exposed]\n");
+            for mapping in env.exposed.iter() {
+                let exposed_name = mapping.exposed_name().to_string();
+                // Quote exposed names that contain dots (e.g., "bwa-mem2.avx")
+                if exposed_name.contains('.') {
+                    toml_output.push_str(&format!(
+                        "\"{}\" = \"{}\"\n",
+                        exposed_name,
+                        mapping.executable_relname()
+                    ));
+                } else {
+                    toml_output.push_str(&format!(
+                        "{} = \"{}\"\n",
+                        exposed_name,
+                        mapping.executable_relname()
+                    ));
+                }
+            }
+        }
+
+        // Add platform if specified
+        if let Some(platform) = env.platform {
+            toml_output.push_str(&format!("platform = \"{}\"\n", platform));
+        }
+
+        toml_output.push('\n');
+    }
+
+    std::fs::write(toml_path, toml_output)
+        .into_diagnostic()?;
+
+    // Notify user
+    writeln!(
+        std::io::stdout(),
+        "TOML manifest written to '{}'",
+        toml_path.display()
+    )
+    .inspect_err(|e| {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+    })
+    .into_diagnostic()?;
+
+    Ok(())
+}
+
+/// Print TOML output for a specific environment details
+pub fn print_toml_environment_details(
+    _project: &Project,
+    environment_name: &EnvironmentName,
+    records: Vec<PrefixRecord>,
+    env: &ParsedEnvironment,
+    toml_path: &std::path::Path,
+) -> miette::Result<()> {
+    let mut toml_output = String::from("version = 1\n\n");
+
+    toml_output.push_str(&format!("[envs.{}]\n", environment_name.as_str()));
+
+    // Add channels
+    toml_output.push_str("channels = [");
+    let channels: Vec<String> = env.channels.iter().map(|c| format!("\"{}\"", c.channel)).collect();
+    toml_output.push_str(&channels.join(", "));
+    toml_output.push_str("]\n");
+
+    // Add all packages with exact versions
+    toml_output.push_str("[envs.");
+    toml_output.push_str(environment_name.as_str());
+    toml_output.push_str(".dependencies]\n");
+
+    for record in records.iter() {
+        let pkg_name = record.repodata_record.package_record.name.as_normalized();
+        let version = format!(
+            "=={}",
+            record.repodata_record.package_record.version.version()
+        );
+
+        // Check if package name needs quoting (contains dots or dashes)
+        if pkg_name.contains('.') || pkg_name.contains('-') {
+            toml_output.push_str(&format!("\"{}\" = \"{}\"\n", pkg_name, version));
+        } else {
+            toml_output.push_str(&format!("{} = \"{}\"\n", pkg_name, version));
+        }
+    }
+
+    // Add exposed binaries
+    if !env.exposed.is_empty() {
+        toml_output.push_str("[envs.");
+        toml_output.push_str(environment_name.as_str());
+        toml_output.push_str(".exposed]\n");
+        for mapping in env.exposed.iter() {
+            let exposed_name = mapping.exposed_name().to_string();
+            // Quote exposed names that contain dots (e.g., "bwa-mem2.avx")
+            if exposed_name.contains('.') {
+                toml_output.push_str(&format!(
+                    "\"{}\" = \"{}\"\n",
+                    exposed_name,
+                    mapping.executable_relname()
+                ));
+            } else {
+                toml_output.push_str(&format!(
+                    "{} = \"{}\"\n",
+                    exposed_name,
+                    mapping.executable_relname()
+                ));
+            }
+        }
+    }
+
+    // Add platform if specified
+    if let Some(platform) = env.platform {
+        toml_output.push_str(&format!("platform = \"{}\"\n", platform));
+    }
+
+    std::fs::write(toml_path, toml_output)
+        .into_diagnostic()?;
+
+    // Notify user
+    writeln!(
+        std::io::stdout(),
+        "TOML manifest written to '{}'",
+        toml_path.display()
+    )
+    .inspect_err(|e| {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+    })
+    .into_diagnostic()?;
+
+    Ok(())
+}
