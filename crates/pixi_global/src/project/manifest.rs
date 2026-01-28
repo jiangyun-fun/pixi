@@ -557,7 +557,7 @@ impl Manifest {
     }
 }
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq, serde::Serialize)]
 pub struct Mapping {
     exposed_name: ExposedName,
     // The executable_relname is a executable name possibly with a parts of a path in it to match

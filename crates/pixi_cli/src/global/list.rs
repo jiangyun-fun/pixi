@@ -1,7 +1,12 @@
 use clap::Parser;
 use fancy_display::FancyDisplay;
+use miette::{miette, IntoDiagnostic};
 use pixi_config::{Config, ConfigCli};
-use pixi_global::list::{list_all_global_environments, list_specific_global_environment};
+use pixi_core::environment::list::PackageToOutput;
+use pixi_global::list::{
+    collect_environments_data, get_package_records_for_environment, list_all_global_environments,
+    list_specific_global_environment, print_json_environments, print_json_environment_details,
+};
 use pixi_global::{EnvironmentName, Project};
 use std::str::FromStr;
 
@@ -35,6 +40,14 @@ pub struct Args {
     /// Sorting strategy for the package table of an environment
     #[arg(long, default_value = "name", value_enum, requires = "environment")]
     sort_by: GlobalSortBy,
+
+    /// Whether to output in json format
+    #[arg(long)]
+    pub json: bool,
+
+    /// Whether to output in pretty json format
+    #[arg(long)]
+    pub json_pretty: bool,
 }
 
 /// Sorting strategy for the package table
@@ -51,6 +64,9 @@ pub async fn execute(args: Args) -> miette::Result<()> {
         .await?
         .with_cli_config(config.clone());
 
+    // Check if JSON output is requested
+    let json_output = args.json || args.json_pretty;
+
     if let Some(environment) = args.environment {
         let env_name = EnvironmentName::from_str(environment.as_str())?;
         // Verify that the environment is in sync with the manifest and report to the user otherwise
@@ -61,13 +77,51 @@ pub async fn execute(args: Args) -> miette::Result<()> {
             );
         }
 
-        list_specific_global_environment(
-            &project,
-            &env_name,
-            args.sort_by == GlobalSortBy::Size,
-            args.regex,
-        )
-        .await?;
+        if json_output {
+            // Get environment data for JSON output
+            let env = project
+                .environments()
+                .get(&env_name)
+                .ok_or_else(|| miette!("Environment {} not found", env_name.fancy_display()))?;
+
+            let records = get_package_records_for_environment(&project, &env_name).await?;
+
+            let mut packages_to_output = records
+                .iter()
+                .map(|record| {
+                    PackageToOutput::new(
+                        &record.repodata_record.package_record,
+                        env.dependencies
+                            .specs
+                            .contains_key(&record.repodata_record.package_record.name),
+                    )
+                })
+                .collect::<Vec<_>>();
+
+            // Filter according to the regex
+            if let Some(ref regex) = args.regex {
+                let regex = regex::Regex::new(regex).into_diagnostic()?;
+                packages_to_output.retain(|package| regex.is_match(package.name.as_normalized()));
+            }
+
+            // Sort according to the sorting strategy
+            if args.sort_by == GlobalSortBy::Size {
+                packages_to_output
+                    .sort_by(|a, b| a.size_bytes.unwrap_or(0).cmp(&b.size_bytes.unwrap_or(0)));
+            } else {
+                packages_to_output.sort_by(|a, b| a.name.cmp(&b.name));
+            }
+
+            print_json_environment_details(&env_name, packages_to_output, env, args.json_pretty)?;
+        } else {
+            list_specific_global_environment(
+                &project,
+                &env_name,
+                args.sort_by == GlobalSortBy::Size,
+                args.regex,
+            )
+            .await?;
+        }
     } else {
         // Verify that the environments are in sync with the manifest and report to the user otherwise
         if !project.environments_in_sync().await? {
@@ -75,7 +129,14 @@ pub async fn execute(args: Args) -> miette::Result<()> {
                 "The environments are not in sync with the manifest, to sync run\n\tpixi global sync"
             );
         }
-        list_all_global_environments(&project, None, None, args.regex, true).await?;
+
+        if json_output {
+            // Collect environment data for JSON output
+            let environments = collect_environments_data(&project, None, None, args.regex).await?;
+            print_json_environments(&project, environments, args.json_pretty)?;
+        } else {
+            list_all_global_environments(&project, None, None, args.regex, true).await?;
+        }
     }
 
     Ok(())
